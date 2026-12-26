@@ -68,6 +68,7 @@ pub fn folder_category(rel: &str) -> &'static str {
         "workspaces.json" => "workspaces",
         "extensions.json" => "widgets",
         _ if rel.starts_with("files/") => "widgets",
+        _ if rel.starts_with("mods/") => "mods",
         _ => category(rel.trim_start_matches("config/")),
     }
 }

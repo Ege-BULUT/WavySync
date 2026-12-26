@@ -13,6 +13,7 @@ use rune_kit::{Kit, PaletteSeed, TextInput};
 
 use crate::app::{self, Config, ITEMS, Status};
 use crate::ext::Ext;
+use crate::mods::{self, State};
 use crate::repo::{self, DeviceCode, Profile, RepoInfo};
 use crate::wave;
 
@@ -52,6 +53,8 @@ enum Job {
     Applied(Result<Vec<String>, String>),
     Pulled(Result<Vec<String>, String>),
     Created(Result<String, String>),
+    Mods(Vec<mods::Row>),
+    ModDone(Result<String, String>),
 }
 
 pub struct S {
@@ -62,6 +65,11 @@ pub struct S {
     exts: Vec<Ext>,
     counts: [usize; 3],
     ext_open: bool,
+    mods: Vec<mods::Row>,
+    mods_open: bool,
+    /// The modification whose sheet is open, by id.
+    mod_sheet: Option<String>,
+    copied: bool,
     gh_cli: bool,
     login: String,
     repos: Vec<RepoInfo>,
@@ -168,6 +176,10 @@ fn init() -> S {
         exts: Vec::new(),
         counts: [0; 3],
         ext_open: true,
+        mods: Vec::new(),
+        mods_open: true,
+        mod_sheet: None,
+        copied: false,
         gh_cli: false,
         login: cfg.login.clone(),
         repos: Vec::new(),
@@ -236,6 +248,24 @@ impl S {
             let counts = workspace_counts(&wp.data.join("db/waveterm.db"));
             Job::Scan(exts, counts, repo::gh_token().is_some())
         });
+    }
+
+    fn scan_mods(&mut self) {
+        let dir = self.cfg.repo().dir;
+        self.spawn(String::new(), move || Job::Mods(mods::rows(&dir)));
+    }
+
+    /// Installs or takes out the modification whose sheet is open. Wave closes for it and opens again.
+    fn change_mod(&mut self, install: bool) {
+        let Some(r) = self.open_mod().cloned() else { return };
+        self.mod_sheet = None;
+        self.err.clear();
+        let busy = self.t("Changing Wave: confirm its quit question if it asks…", "Wave değiştiriliyor: çıkışı sorarsa onayla…");
+        self.spawn(busy, move || Job::ModDone(if install { mods::install(&r.dir) } else { mods::remove(&r.m) }));
+    }
+
+    fn open_mod(&self) -> Option<&mods::Row> {
+        self.mods.iter().find(|r| Some(&r.m.id) == self.mod_sheet.as_ref())
     }
 
     fn load_profiles(&mut self) {
@@ -410,9 +440,15 @@ impl S {
                         self.pick = p.iter().find(|x| x.name != self.cfg.folder).or(p.first()).map(|x| x.name.clone()).unwrap_or_default();
                     }
                     self.profiles = p;
+                    self.scan_mods();
                 }),
                 self,
             ),
+            Job::Mods(rows) => self.mods = rows,
+            Job::ModDone(r) => {
+                set_err(r.map(|line| self.report = vec![line]), self);
+                self.scan_mods();
+            }
             Job::Synced(r) => {
                 self.flowing = false;
                 if r.is_ok() {
@@ -430,6 +466,7 @@ impl S {
                 self.status = Status::load();
                 set_err(r.map(|_| ()), self);
                 self.scan();
+                self.scan_mods();
             }
             Job::Applied(r) => {
                 self.flowing = false;
@@ -440,6 +477,7 @@ impl S {
                 self.folder = TextEdit::new(self.cfg.folder.clone());
                 self.status = Status::load();
                 set_err(r.map(|lines| self.report = lines), self);
+                self.scan_mods();
             }
             Job::Created(r) => set_err(
                 r.map(|name| {
@@ -464,6 +502,7 @@ fn workspace_counts(db: &std::path::Path) -> [usize; 3] {
 fn setup(s: &mut S, waker: Waker) {
     s.waker = Some(waker);
     s.scan();
+    s.scan_mods();
     if !s.cfg.guest {
         // The keychain can ask the user first, so read it off the main thread.
         s.spawn(String::new(), || match app::token() {
@@ -827,6 +866,7 @@ fn item_names(s: &S, key: &str) -> (String, String) {
         "widgets" => (s.t("Widgets and extensions", "Widget'lar ve eklentiler"), s.exts.len().to_string()),
         "themes" => (s.t("Themes, presets, backgrounds", "Temalar, hazır ayarlar, arka planlar"), String::new()),
         "connections" => (s.t("Connections (SSH)", "Bağlantılar (SSH)"), s.t("no secrets", "gizli bilgiler hariç")),
+        "mods" => (s.t("Wave Terminal modifications", "Wave Terminal modifikasyonları"), s.mods.len().to_string()),
         _ => (s.t("AI modes", "AI modları"), s.t("no API keys", "API anahtarları hariç")),
     }
 }
@@ -834,7 +874,7 @@ fn item_names(s: &S, key: &str) -> (String, String) {
 fn step_sync(s: &S) -> El {
     let mut c = col().w_full().gap(2.0);
     for (key, _) in ITEMS {
-        let on = s.cfg.items.get(key).copied().unwrap_or(true);
+        let on = s.cfg.items.get(key).copied().unwrap_or(key != "mods");
         let (name, sub) = item_names(s, key);
         let k = key.to_string();
         let mut r = row().w_full().h(26.0).gap(8.0).center_y()
@@ -846,6 +886,10 @@ fn step_sync(s: &S) -> El {
         if key == "widgets" {
             r = r.child(label(if s.ext_open { "▾" } else { "▸" }, 11.0, 700.0, MUTED).key("ext-toggle").cursor(Cursor::Pointer)
                 .on_press(|s: &mut S| s.ext_open = !s.ext_open));
+        }
+        if key == "mods" {
+            r = r.child(label(if s.mods_open { "▾" } else { "▸" }, 11.0, 700.0, MUTED).key("mods-toggle").cursor(Cursor::Pointer)
+                .on_press(|s: &mut S| s.mods_open = !s.mods_open));
         }
         c = c.child(r.child(label(name, 13.0, 500.0, INK)).child(spacer()).child(label(sub, 11.5, 500.0, MUTED)));
         if key == "widgets" && s.ext_open {
@@ -873,8 +917,106 @@ fn step_sync(s: &S) -> El {
             }
             c = c.child(list);
         }
+        if key == "mods" && s.mods_open {
+            c = c.child(mod_list(s, on));
+        }
     }
     c.scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(12.0).h(246.0)
+}
+
+/// One box per modification, and what this computer can do with it.
+fn mod_list(s: &S, all_on: bool) -> El {
+    let mut list = col().w_full().pl(23.0).gap(1.0);
+    for r in &s.mods {
+        let on = s.cfg.mods.get(&r.m.id).copied().unwrap_or(true);
+        let (id, open) = (r.m.id.clone(), r.m.id.clone());
+        let (word, color) = match r.state {
+            State::Installed => (s.t("installed", "kurulu"), OK),
+            State::Ready => (s.t("install", "kur"), RED2),
+            State::Steps(..) => (s.t("steps", "adımlar"), LILAC),
+        };
+        list = list.child(row().w_full().h(24.0).gap(8.0).center_y()
+            .child(check(on).opacity(if all_on { 1.0 } else { 0.4 }).cursor(Cursor::Pointer).on_press(move |s: &mut S| {
+                let v = s.cfg.mods.entry(id.clone()).or_insert(true);
+                *v = !*v;
+                s.cfg.save();
+            }))
+            .child(label(r.m.name.clone(), 12.5, 500.0, INK).max_w(290.0).truncate())
+            .child(spacer())
+            .child(el().key(format!("mod-{}", r.m.id)).fill(PANEL2).hover(EDGE).radius(6.0).px(8.0).py(2.0).cursor(Cursor::Pointer)
+                .child(label(word, 11.0, 600.0, color))
+                .on_press(move |s: &mut S| {
+                    s.mod_sheet = Some(open.clone());
+                    s.copied = false;
+                })));
+    }
+    if s.mods.is_empty() {
+        list = list.child(label(s.t("None recorded yet.", "Henüz kayıtlı modifikasyon yok."), 12.0, 500.0, MUTED));
+    }
+    list
+}
+
+fn mod_sheet(s: &S, r: &mods::Row) -> El {
+    let mut card = sheet_card()
+        .child(label(r.m.name.clone(), 17.0, 700.0, INK).wrap().w_full())
+        .child(label(r.m.about.clone(), 13.0, 500.0, SOFT).wrap().w_full());
+    let close = button(s.t("Close", "Kapat"), false).key("mod-close").on_press(|s: &mut S| s.mod_sheet = None);
+    let mut buttons = row().w_full().gap(10.0).child(spacer()).child(close);
+    let line = |t: String| label(t, 12.5, 500.0, SOFT).wrap().w_full();
+    match &r.state {
+        State::Installed => {
+            card = card.child(line(if r.can_remove {
+                s.t("This Wave has it. Removing it puts Wave's own files back; Wave closes and opens again.",
+                    "Bu Wave'de kurulu. Kaldırırsan Wave'in kendi dosyaları geri gelir; Wave kapanıp yeniden açılır.")
+            } else {
+                s.t("This Wave has it. It was put in without WavySync, so only installing Wave again takes it out.",
+                    "Bu Wave'de kurulu. WavySync dışında kurulduğu için ancak Wave yeniden kurulunca kalkar.")
+            }));
+            if r.can_remove {
+                buttons = buttons.child(button(s.t("Remove", "Kaldır"), true).key("mod-remove").on_press(|s: &mut S| s.change_mod(false)));
+            }
+        }
+        State::Ready => {
+            let p = mods::package(&r.m).cloned().unwrap_or_default();
+            card = card.child(line(format!("{} {}", s.t("Files it replaces in Wave:", "Wave içinde değiştirdiği dosya sayısı:"), p.files.len())));
+            if !p.settings.is_empty() {
+                let keys: Vec<String> = p.settings.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+                card = card.child(line(s.t("Settings it changes:", "Değiştirdiği ayarlar:"))).child(mono(keys.join("\n"), 11.5, MUTED).wrap().w_full());
+            }
+            if !p.run.is_empty() {
+                card = card.child(line(s.t("Commands it runs:", "Çalıştırdığı komutlar:"))).child(mono(p.run.join("\n"), 11.5, MUTED).wrap().w_full());
+            }
+            card = card.child(warn_box(s.t("Wave closes and opens again. Its own files are kept, so you can remove this later.",
+                "Wave kapanıp yeniden açılacak. Kendi dosyaları saklanır, sonra kaldırabilirsin.")));
+            buttons = buttons.child(button(s.t("Install", "Kur"), true).key("mod-install").on_press(|s: &mut S| s.change_mod(true)));
+        }
+        State::Steps(en, tr) => {
+            let why = s.t(en, tr);
+            card = card.child(line(format!("{} {why}.", s.t("The ready package does not fit this computer:", "Hazır paket bu bilgisayara uymuyor:"))))
+                .child(line(s.t("The steps to do the same here come with it. Copy the request and give it to Claude or another agent on this computer.",
+                    "Aynısını burada yapmanın adımları birlikte geldi. İsteği kopyalayıp bu bilgisayardaki Claude'a ya da başka bir ajana ver.")));
+            let copied = if s.copied { s.t("Copied", "Kopyalandı") } else { s.t("Copy the request", "İsteği kopyala") };
+            buttons = buttons
+                .child(button(s.t("Open the steps", "Adımları aç"), false).key("mod-open").on_press(|s: &mut S| {
+                    match s.open_mod().map(mods::keep) {
+                        Some(Ok(dir)) => mods::show(&dir.join(mods::STEPS)),
+                        Some(Err(e)) => s.err = e,
+                        None => {}
+                    }
+                }))
+                .child(button(copied, true).key("mod-copy").on_press_tx(|s: &mut S, tx: &mut Tx| {
+                    let Some(r) = s.open_mod().cloned() else { return };
+                    match if s.demo { Ok(r.dir.clone()) } else { mods::keep(&r) } {
+                        Ok(dir) => {
+                            tx.copy(mods::prompt(&dir, s.tr));
+                            s.copied = true;
+                        }
+                        Err(e) => s.err = e,
+                    }
+                }));
+        }
+    }
+    sheet(card.child(buttons), |s: &mut S| s.mod_sheet = None)
 }
 
 fn step_repo(s: &S, k: &Kit) -> El {
@@ -1067,7 +1209,7 @@ fn right_lobe(s: &S) -> El {
         s.status.feed.iter().take(6).map(|(t, m)| (format!("{}  {m}", clock(*t)), SOFT)).collect()
     };
     for (l, col_) in lines {
-        feed = feed.child(mono(l, 11.5, col_));
+        feed = feed.child(mono(l.clone(), 11.5, col_).max_w(412.0).truncate().help_when_truncated(l));
     }
     c = c.child(feed).child(spacer());
     if !s.status.error.is_empty() {
@@ -1128,7 +1270,7 @@ fn live_modal(s: &S) -> El {
     let live = s.cfg.live_items();
     let mut list = col().w_full().gap(2.0).mt(4.0);
     for (key, _) in ITEMS {
-        if !s.cfg.items.get(key).copied().unwrap_or(true) {
+        if !s.cfg.items.get(key).copied().unwrap_or(key != "mods") {
             continue;
         }
         let on = live.get(key).copied().unwrap_or(false);
@@ -1400,6 +1542,9 @@ fn view(s: &S, _: &mut Cx<S>) -> El {
     if s.live_modal {
         root = root.child(live_modal(s));
     }
+    if let Some(r) = s.open_mod() {
+        root = root.child(mod_sheet(s, r));
+    }
     rune_kit::root(root.children(overlays(s)), Vec::<El>::new())
 }
 
@@ -1423,6 +1568,18 @@ fn demo(s: &mut S) {
         Ext { id: "clock".into(), label: "clock".into(), deps: vec![Dep::Git { url: "https://github.com/someone/wave-clock".into(), path: "{HOME}/code/wave-clock".into(), build: vec![] }] },
         Ext { id: "chat".into(), label: "chat".into(), deps: vec![Dep::Git { url: "https://github.com/someone/chat-cli".into(), path: "{HOME}/code/chat-cli".into(), build: vec!["npm ci".into(), "npm run build".into()] }, Dep::File { path: "{HOME}/.local/bin/chat".into(), exec: true }] },
         Ext { id: "btop".into(), label: "btop".into(), deps: vec![Dep::Brew { formula: "btop".into() }] },
+    ];
+    let row = |id: &str, name: &str, about: &str, state: State| {
+        let mut m = mods::Mod { id: id.into(), name: name.into(), about: about.into(), ..Default::default() };
+        let settings = serde_json::json!({ "term:resumeai": true, "autoupdate:enabled": false }).as_object().unwrap().clone();
+        m.packages.insert("any".into(), mods::Package { files: vec![Default::default()], settings, ..Default::default() });
+        mods::Row { m, dir: format!("/home/me/.config/wavysync/mods/{id}").into(), can_remove: state == State::Installed, state }
+    };
+    s.cfg.items.insert("mods".into(), true);
+    s.mods = vec![
+        row("resume-ai-sessions", "Reopen Claude and Codex sessions", "After Wave or the computer restarts, every terminal that had Claude Code or Codex running opens it again: same folder, same session, same flags.", State::Ready),
+        row("web-user-agent", "Custom user agent for web widgets", "A web widget can present itself as any browser through web:useragent.", State::Installed),
+        row("tab-colours", "Colour tabs by project", "Tabs take the colour of the project folder they are in.", State::Steps("no package for linux-x86_64".into(), "linux-x86_64 için paket yok".into())),
     ];
     s.cfg.folder = "studio-mac-7f3a".into();
     s.cfg.target = s.cfg.folder.clone();
@@ -1474,6 +1631,9 @@ pub fn run(demo_mode: bool) {
             ("pull", |s| { demo(s); s.cfg.setup_done = true; s.step = 1; s.flowing = true; s.flow.dir = -1.0; s.flow.v = -FLOW_V; s.flow.pos = -0.37; s.busy = "Pulling… confirm Wave's quit question if it asks".into(); }),
             ("synced", |s| { demo(s); s.cfg.setup_done = true; s.step = 1; s.done_at = 0.2; }),
             ("live", |s| { demo(s); s.cfg.setup_done = true; s.step = 1; s.live_modal = true; }),
+            ("mods", |s| { demo(s); s.cfg.setup_done = true; s.step = 1; s.ext_open = false; }),
+            ("modinstall", |s| { demo(s); s.cfg.setup_done = true; s.step = 1; s.mod_sheet = Some("resume-ai-sessions".into()); }),
+            ("modsteps", |s| { demo(s); s.tr = true; s.cfg.setup_done = true; s.step = 1; s.mod_sheet = Some("tab-colours".into()); }),
             ("livewarn", |s| { demo(s); s.cfg.setup_done = true; s.step = 1; s.live_modal = true; s.live_warn = true; }),
             ("tr", |s| { demo(s); s.tr = true; s.cfg.setup_done = true; s.step = 3; s.open_apply(); }),
         ],

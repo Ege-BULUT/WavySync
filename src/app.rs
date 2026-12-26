@@ -8,27 +8,31 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::mods;
 use crate::repo::{self, Repo};
 use crate::wave::{self, OWN_WIDGET};
 
 /// Sync items in the order the wizard shows them.
-pub const ITEMS: [(&str, bool); 6] = [
+pub const ITEMS: [(&str, bool); 7] = [
     ("settings", true),
     ("workspaces", true),
     ("widgets", true),
+    // Changes Wave's own program, so it is picked on purpose.
+    ("mods", false),
     ("themes", true),
     ("connections", true),
     ("ai", false),
 ];
 /// What live sync pushes on its own, of the items above. Layouts change with every pane and tab,
 /// so they wait for a manual Push unless the user turns them on.
-pub const LIVE: [(&str, bool); 6] = [
+pub const LIVE: [(&str, bool); 7] = [
     ("settings", true),
     ("workspaces", false),
     ("widgets", true),
     ("themes", true),
     ("connections", true),
     ("ai", true),
+    ("mods", true),
 ];
 pub const KEYRING_SERVICE: &str = "WavySync";
 /// GitHub OAuth app "WavySync" for the device-code sign-in; WAVYSYNC_CLIENT_ID overrides.
@@ -46,6 +50,8 @@ pub struct Config {
     pub target: String,
     pub items: BTreeMap<String, bool>,
     pub widgets: BTreeMap<String, bool>,
+    /// Wave modifications, by id; one that is not listed is on.
+    pub mods: BTreeMap<String, bool>,
     /// Live sync on or off, and which of the synced items it pushes by itself.
     pub auto: bool,
     pub live: BTreeMap<String, bool>,
@@ -64,6 +70,7 @@ impl Default for Config {
             target: id,
             items: ITEMS.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
             widgets: BTreeMap::new(),
+            mods: BTreeMap::new(),
             auto: true,
             live: LIVE.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
             interval: 30,
@@ -78,7 +85,11 @@ pub fn dir() -> PathBuf {
 
 impl Config {
     pub fn load() -> Config {
-        fs::read(dir().join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut c: Config = fs::read(dir().join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // Settings saved before an item existed get that item's default.
+        ITEMS.iter().for_each(|(k, v)| _ = c.items.entry(k.to_string()).or_insert(*v));
+        LIVE.iter().for_each(|(k, v)| _ = c.live.entry(k.to_string()).or_insert(*v));
+        c
     }
     pub fn save(&self) {
         let _ = fs::create_dir_all(dir());
@@ -198,7 +209,10 @@ pub fn sync_once(cfg: &Config, force: bool, live: bool) -> Result<Option<String>
     with_lock(|| {
         let mut st = Status::load();
         st.last_check = repo::now();
-        let res = wave::export(&items, &cfg.widgets).and_then(|files| {
+        let res = wave::export(&items, &cfg.widgets).and_then(|mut files| {
+            if items.get("mods").copied().unwrap_or(false) {
+                files.extend(mods::export(&cfg.mods));
+            }
             let hash = hash_of(&files, &cfg.target);
             if !force && hash == st.last_hash {
                 return Ok(None);
@@ -271,12 +285,16 @@ pub fn apply_profile(profile: &str, save_to: &str) -> Result<Vec<String>, String
         if incoming.as_deref().map(as_json) == Some(local.get("workspaces.json").and_then(|b| as_json(b))) || incoming.is_none() {
             items.insert("workspaces".into(), false);
         }
-        let quit = items.get("workspaces").copied().unwrap_or(true);
+        let with_mods = items.get("mods").copied().unwrap_or(false);
+        let quit = items.get("workspaces").copied().unwrap_or(true) || with_mods && mods::pending(&src, &cfg.mods);
         let was_running = wave::wave_running();
         if quit {
             wave::quit_wave()?;
         }
-        let r = wave::apply(&src, &items, repo.token.as_deref());
+        let mut r = wave::apply(&src, &items, repo.token.as_deref());
+        if let (true, Ok(lines)) = (with_mods, &mut r) {
+            lines.extend(mods::apply(&src, &cfg.mods));
+        }
         if quit && was_running {
             wave::launch_wave();
         }

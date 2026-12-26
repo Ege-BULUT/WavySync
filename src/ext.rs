@@ -228,7 +228,7 @@ pub fn detect(widgets: &Map<String, Value>) -> (Vec<Ext>, BTreeMap<String, Vec<u
     (exts, files)
 }
 
-fn run(dir: Option<&Path>, line: &str) -> Result<(), String> {
+pub fn run(dir: Option<&Path>, line: &str) -> Result<(), String> {
     let mut c = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/C", line]);

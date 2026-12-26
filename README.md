@@ -41,6 +41,9 @@ own folder, and any computer can take on another's setup, including the tools it
 - **Widgets travel with what they run.** WavySync looks at each widget and finds what it needs: a git
   repo and its build steps (`npm ci`, `cargo build`, ...), a Homebrew formula, a global npm package, a
   `cargo install`, or a small script it carries along. Applying a profile installs them.
+- **Changes to Wave itself.** Changed Wave's own program? Record it as a modification and it gets a box of
+  its own. A computer with the same system installs the ready files; any other gets the steps to do the
+  same there, written for you or for an AI agent. [More](#wave-modifications)
 - **One folder per computer.** The folder name starts as this computer's id and you can rename it.
   Every folder shows up as a profile you can apply anywhere.
 - **You choose where changes go.** Applying a profile asks where this computer's future changes
@@ -69,6 +72,9 @@ own folder, and any computer can take on another's setup, including the tools it
   <tr>
     <td><img src="docs/apply.png" alt="Apply a profile and choose where future changes are saved"></td>
     <td><img src="docs/live.png" alt="Live settings: layouts wait for Push, with the rate limit warning"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/mods.png" width="50%" alt="A Wave modification: what it changes, and the button that installs it"></td>
   </tr>
 </table>
 
@@ -111,7 +117,8 @@ your-wave-profiles/                 a GitHub repo you own
 │   ├── config/                     settings.json, widgets.json, themes, presets, connections
 │   ├── workspaces.json             workspaces, tabs, blocks, layouts
 │   ├── extensions.json             what each widget needs, and how to install it
-│   └── files/                      small scripts widgets run, kept under {HOME}
+│   ├── files/                      small scripts widgets run, kept under {HOME}
+│   └── mods/                       changes to Wave itself: ready files, and the steps for other systems
 ├── work-imac-2c91/
 └── ubuntu-lab-04be/
 ```
@@ -130,6 +137,46 @@ What never leaves your computer: keys whose name contains `token`, `secret`, `pa
 `apikey`, `api_key` or `privatekey`, Wave's terminal history and scrollback, and WavySync's own
 GitHub sign in, which is kept in the system keychain.
 
+## Wave modifications
+
+A modification is a change to Wave's own program, not to its settings. Each one is a folder with two halves:
+
+```
+resume-ai-sessions/
+├── mod.json                        name, what it does, one package per system
+├── packages/macos-aarch64/         1. ready files for a computer of the same system
+├── REPLICATE.md                    2. how it was done, and the steps for every other system
+└── source.patch                       what the steps refer to
+```
+
+```json
+{
+  "id": "resume-ai-sessions",
+  "name": "Reopen Claude and Codex sessions",
+  "about": "What it does, in a sentence or two.",
+  "packages": {
+    "macos-aarch64": {
+      "wave": "0.14.5",
+      "files": [{ "from": "wavesrv.arm64", "to": "{RES}/app.asar.unpacked/dist/bin/wavesrv.arm64" }],
+      "settings": { "term:resumeai": true, "autoupdate:enabled": false },
+      "run": []
+    }
+  }
+}
+```
+
+- Systems are named `macos-aarch64`, `macos-x86_64`, `windows-x86_64`, `linux-x86_64`, ...; `any` fits all of them.
+- `{RES}` is Wave's resources folder. `{RES}/app.asar/<file>` is a file packed inside `app.asar`, so a change to
+  Wave's window carries a few files instead of the whole 140 MB archive.
+- `wavysync --mod-add <folder>` checks both halves, fills in the checksums and puts it in the list. Push carries it.
+  It refuses a modification without its steps.
+- Tick **Wave Terminal modifications** in 01 SYNC, and under it the ones you want. They install when you apply a
+  profile, or one at a time from the button on their row.
+- A package goes only into the Wave version it was made for, after its checksums match. Wave closes and opens again.
+  Wave's own files are kept, so **Remove** puts them back. On macOS the changed app is signed again on your computer.
+- Turn off Wave's own updates in the package (`"autoupdate:enabled": false`): an update puts Wave's own files back.
+- Modifications run code from your profile repo. Take them only from a repo you trust.
+
 ## Command line
 
 The window covers everything, and the same actions work without it:
@@ -142,6 +189,10 @@ wavysync --profiles      list the profiles in the repo
 wavysync --apply NAME [--save-to FOLDER]
                          set this Wave to profile NAME
 wavysync --detect        print the widgets found and what each needs
+wavysync --mods          list the Wave modifications and what each can do here
+wavysync --mod-add DIR   record a Wave modification
+wavysync --mod-install ID | --mod-remove ID
+                         put a modification into this Wave, or take it out
 wavysync --setup REPO [--folder NAME] [--guest]
                          set up without the window
 ```

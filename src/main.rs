@@ -2,6 +2,7 @@
 
 mod app;
 mod ext;
+mod mods;
 mod repo;
 mod ui;
 mod wave;
@@ -18,6 +19,10 @@ const HELP: &str = "WavySync: sync Wave Terminal to a GitHub repo, one folder pe
   wavysync --apply NAME [--save-to FOLDER]
                            set this Wave to profile NAME
   wavysync --detect        print the widgets found and what each needs
+  wavysync --mods          list the Wave modifications and what each can do here
+  wavysync --mod-add DIR   record a Wave modification: mod.json, REPLICATE.md, packages/
+  wavysync --mod-install ID | --mod-remove ID
+                           put a modification into this Wave, or take it out
   wavysync --setup REPO [--folder NAME] [--guest]
                            set up without the window";
 
@@ -56,6 +61,23 @@ fn main() {
             let name = args.get(1).cloned().unwrap_or_default();
             let save_to = arg_after(&args, "--save-to").unwrap_or_else(|| app::Config::load().folder);
             ok_or_exit(app::apply_profile(&name, &save_to).map(|r| r.iter().for_each(|l| println!("{l}"))))
+        }
+        "--mods" => {
+            for r in mods::rows(&app::Config::load().repo().dir) {
+                let state = match &r.state {
+                    mods::State::Installed => "installed".into(),
+                    mods::State::Ready => "ready to install".into(),
+                    mods::State::Steps(why, _) => format!("steps only: {why}"),
+                };
+                println!("{}\t{}\t{state}\t{}", r.m.id, r.m.name, r.dir.display());
+            }
+        }
+        "--mod-add" => ok_or_exit(mods::add(std::path::Path::new(args.get(1).map(String::as_str).unwrap_or("."))).map(|l| println!("{l}"))),
+        "--mod-install" | "--mod-remove" => {
+            let id = args.get(1).cloned().unwrap_or_default();
+            let row = mods::rows(&app::Config::load().repo().dir).into_iter().find(|r| r.m.id == id);
+            let r = row.ok_or(format!("no modification with the id {id:?}; see --mods"));
+            ok_or_exit(r.and_then(|r| if first == "--mod-install" { mods::install(&r.dir) } else { mods::remove(&r.m) }).map(|l| println!("{l}")));
         }
         "--detect" => {
             let (exts, files) = ext::detect(&wave::read_widgets(&wave::paths().config));

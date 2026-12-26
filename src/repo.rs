@@ -29,7 +29,8 @@ fn b64(input: &[u8]) -> String {
 /// `.git/config` or in the process list. Without a token git uses this computer's own credentials.
 fn git(dir: &Path, args: &[&str], token: Option<&str>) -> Result<String, String> {
     let mut c = Command::new("git");
-    c.args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
+    // Git for Windows rewrites line ends by default, which would break the checksums of carried files.
+    c.args(["-c", "core.autocrlf=false"]).args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
     if let Some(t) = token {
         c.env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader")
@@ -128,8 +129,8 @@ impl Repo {
             let dir = self.dir.join(folder);
             let old_meta = fs::read(dir.join(META)).ok();
             let mut old = Vec::new();
-            crate::wave::walk(&dir, &dir, &mut old);
-            for rel in old.iter().map(|p| crate::wave::rel_str(p)) {
+            crate::mods::walk(&dir, &dir, &mut old);
+            for rel in old {
                 if rel != META && keep(&rel) && !files.contains_key(&rel) {
                     if let Ok(b) = fs::read(dir.join(&rel)) {
                         files.insert(rel, b);
@@ -319,12 +320,15 @@ mod tests {
         let files = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).collect::<Files>();
         let meta = serde_json::json!({ "host": "test" });
 
-        r.save("pc", files(&[("config/settings.json", "1"), ("workspaces.json", "layout")]), meta.clone(), |_| false).unwrap();
-        let live = |rel: &str| crate::wave::folder_category(rel) == "workspaces";
+        let script = "files/.local/bin/chat";
+        let first = [("config/settings.json", "1"), ("workspaces.json", "layout"), (script, "#!/bin/sh"), ("mods/m/packages/any/x.js", "x")];
+        r.save("pc", files(&first), meta.clone(), |_| false).unwrap();
+        let live = |rel: &str| crate::wave::folder_category(rel) != "settings";
         assert!(r.save("pc", files(&[("config/settings.json", "2")]), meta.clone(), live).unwrap().is_some());
         r.refresh().unwrap();
         assert_eq!(fs::read_to_string(r.dir.join("pc/workspaces.json")).unwrap(), "layout");
         assert_eq!(fs::read_to_string(r.dir.join("pc/config/settings.json")).unwrap(), "2");
+        assert!(r.dir.join("pc").join(script).exists() && r.dir.join("pc/mods/m/packages/any/x.js").exists());
 
         // A full push (nothing kept) still drops what is no longer picked.
         r.save("pc", files(&[("config/settings.json", "2")]), meta, |_| false).unwrap();
